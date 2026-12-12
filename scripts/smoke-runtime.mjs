@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { once } from 'node:events'
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -129,7 +129,7 @@ async function start(reopen) {
   ].join('\n'))
   hostLog = ''
   host = spawn(process.execPath, [cli, 'web', '--patch', patch, '--no-open', '--port', '0'], {
-    cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: root, env, stdio: process.platform === 'win32' ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'],
   })
   host.stdout.on('data', data => { hostLog += data })
   host.stderr.on('data', data => { hostLog += data })
@@ -230,7 +230,9 @@ async function stop() {
   socket = undefined
   if (!host || host.exitCode !== null || host.signalCode !== null) return
   const exited = once(host, 'exit')
-  host.kill('SIGTERM')
+  // Windows kill() terminates the process immediately, bypassing DSH teardown.
+  if (host.connected) host.send('smoke:shutdown')
+  else host.kill('SIGTERM')
   const timeout = setTimeout(() => host.kill('SIGKILL'), 10_000)
   try { await exited } finally { clearTimeout(timeout) }
   host = undefined
@@ -294,11 +296,11 @@ try {
     assert.equal((await rpc('session.state', { sessionId: entry.sessionId })).active, false,
       'browsing history and composer directories must leave the Agent inactive')
     if (entry.failCleanup) {
-      // 暂时撤销隔离仓库配置的读取权限，验证真实 Git 失败后的归档恢复和重试。
+      // Use invalid syntax only in the disposable fixture. chmod(0) does not deny reads on Windows.
       const gitConfig = join(worktreeRepository, '.git/config')
-      const configMode = (await stat(gitConfig)).mode
-      await chmod(gitConfig, 0)
+      const original = await readFile(gitConfig)
       try {
+        await writeFile(gitConfig, '[invalid-section\n')
         const failed = await rpc.request(BRIDGE_SESSION_PURGE_METHOD, { sessionId: entry.sessionId })
         assert.equal(failed.ok, false, JSON.stringify(failed))
         assert.match(failed.error.message, /worktree cleanup failed/)
@@ -306,7 +308,7 @@ try {
         assert.ok((await rpc('session.list', {})).items.some(item => item.sessionId === entry.sessionId))
         assert.ok((await rpc('session.history', { sessionId: entry.sessionId })).events.length > 0)
       } finally {
-        await chmod(gitConfig, configMode)
+        await writeFile(gitConfig, original)
       }
       await rm(`${marker}.cleanup-${entry.sessionId}`)
     }

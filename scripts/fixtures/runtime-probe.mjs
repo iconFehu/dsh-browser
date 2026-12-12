@@ -9,6 +9,11 @@ export const name = 'runtime-smoke-probe'
 export const inject = ['sessions', 'sessionPersistence', 'sessionQuery', 'sessionProjectionCache', 'attachments', 'worktrees']
 
 export async function apply(ctx, config) {
+  if (process.connected) {
+    process.once('message', message => {
+      if (message === 'smoke:shutdown') process.emit('SIGTERM')
+    })
+  }
   ctx.on('worktree/cleanup', info => {
     if (info.cleanup.status !== 'scheduled') {
       writeFileSync(`${config.marker}.cleanup-${info.sessionId}`, JSON.stringify(info))
