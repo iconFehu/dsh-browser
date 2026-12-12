@@ -158,6 +158,7 @@ async function loadComposition(): Promise<{ ctx: Context; configPath: string; po
     `    cwd: '${root}'`,
     `- name: '${BRIDGE}'`,
     '  config:',
+    '    capabilityTools: false',
     `    token: '${TOKEN}'`,
     `    sessionWorkspacePath: '${join(root, 'browser-sessions')}'`,
     // This spec drives the raw gateway chain (create → real session); the

@@ -1046,6 +1046,8 @@ async function dispatchTabManagementTool(
     const tabs = await chrome.tabs.query({})
     if (isCancelled(call, signal)) return cancelled()
     const records = tabs
+      .filter(tab => (call.args.windowId === undefined || tab.windowId === call.args.windowId)
+        && (call.args.active === undefined || tab.active === call.args.active))
       .filter((tab): tab is chrome.tabs.Tab & { id: number } => tab.id !== undefined)
       .sort((left, right) => left.windowId - right.windowId || left.index - right.index)
       .map((tab) => ({

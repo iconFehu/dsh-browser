@@ -12,8 +12,8 @@ function stubChrome(): { remove: ReturnType<typeof vi.fn>; search: ReturnType<ty
 describe('api tools', () => {
   afterEach(() => { vi.unstubAllGlobals() })
 
-  it('asks for approval only on state-changing methods', () => {
-    expect(apiToolApproval({ id: 'a', name: 'management.bookmarks.search', args: {} })).toBeUndefined()
+  it('asks for approval on profile reads and state-changing methods', () => {
+    expect(apiToolApproval({ id: 'a', name: 'management.bookmarks.search', args: {} })).toMatchObject({ canTrust: false })
     expect(apiToolApproval({ id: 'b', name: 'management.bookmarks.delete', args: { id: '1' } }))
       .toMatchObject({ kind: 'action', action: 'management.bookmarks.delete', canTrust: false })
   })
@@ -33,12 +33,22 @@ describe('api tools', () => {
     expect(chrome.remove).toHaveBeenCalledWith('1')
   })
 
-  it('runs reads without prompting', async () => {
+  it('does not read history or bookmarks after denial', async () => {
+    const { search } = stubChrome()
+    for (const name of ['management.history.search', 'management.bookmarks.search']) {
+      const answer = await dispatchApiTool({ id: 'deny', name, args: { query: 'docs' } }, 1, async () => 'denied')
+      expect(answer.ok).toBe(false)
+      expect(answer.error?.message).toMatch(/not approved/)
+    }
+    expect(search).not.toHaveBeenCalled()
+  })
+
+  it('runs profile reads after approval', async () => {
     const chrome = stubChrome()
     const authorize = vi.fn(async () => 'approved' as const)
     const answer = await dispatchApiTool({ id: 'f', name: 'management.bookmarks.search', args: { query: 'docs' } }, 1, authorize)
     expect(answer.ok).toBe(true)
-    expect(authorize).not.toHaveBeenCalled()
+    expect(authorize).toHaveBeenCalledOnce()
     expect(chrome.search).toHaveBeenCalledWith({ query: 'docs' })
   })
 

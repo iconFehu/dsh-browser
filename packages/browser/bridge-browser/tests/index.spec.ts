@@ -76,7 +76,7 @@ describe('config', () => {
       ...VALID,
       sessionWorkspacePath: dshHomePath('browser-sessions'),
       deferSessionCreate: true,
-      capabilityTools: false,
+      capabilityTools: process.env.DSH_BROWSER_TOOLS !== 'native',
       beacon: true,
       beaconPorts: [...BEACON_PORTS],
     })
@@ -84,6 +84,7 @@ describe('config', () => {
 
   it('preserves explicit values and the empty-string workspace opt-out', () => {
     expect(new Config({
+      capabilityTools: false,
       token: 'fixed',
       toolTimeoutMs: 1,
       snapshotMaxChars: 500,

@@ -2680,6 +2680,11 @@ export function App(): React.JSX.Element {
               onChange={(event) => {
                 const cdpEnabled = event.target.checked
                 setSettings((current) => current && { ...current, cdpEnabled })
+                void api.updateSettings({ cdpEnabled }).catch((cause: unknown) => {
+                  setSettings((current) => current?.cdpEnabled === cdpEnabled
+                    ? { ...current, cdpEnabled: !cdpEnabled } : current)
+                  setError(cause instanceof Error ? cause.message : String(cause))
+                })
               }} />
             <span className="setting-toggle-control" aria-hidden="true"><span /></span>
           </label>

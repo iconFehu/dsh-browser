@@ -25,6 +25,7 @@ const runtimeTmp = join(directory, 'tmp')
 await mkdir(runtimeTmp)
 const token = randomUUID()
 const env = { ...process.env, DSH_HOME: join(directory, 'home'), TMPDIR: runtimeTmp, DSH_TELEMETRY_DISABLED: '1' }
+delete env.DSH_BROWSER_TOOLS
 delete env.DSH_EXT_TOKEN
 delete env.DSH_BROWSER_SESSION_WORKSPACE
 let host
@@ -121,7 +122,7 @@ try {
   await command(['plugin', '--profile', 'web', 'add', '-w', `@yuxianglin/dsh-bridge-browser@link:${bridge}`])
   const patch = join(directory, 'host.patch.yml')
   await writeFile(patch, [
-    '- id: bridge-browser', '  config:', `    capabilityTools: ${capabilities}`, `    token: ${JSON.stringify(token)}`,
+    '- id: bridge-browser', '  config:', ...(capabilities ? [] : ['    capabilityTools: false']), `    token: ${JSON.stringify(token)}`,
     '    sessionWorkspacePath: ""',
     '- id: tool-executor-native', '  disabled: false',
     '- id: tool-executor-ptc', '  disabled: true',
@@ -222,12 +223,19 @@ try {
   await page.bringToFront()
   const tabId = await panel.evaluate(async origin => (await chrome.tabs.query({ url: `${origin}/*` }))[0].id, origin)
   await settings({ unrestrictedBrowserAccess: true })
+  // Run the fork and upstream contracts against separate host registrations.
   if (capabilities) {
     const names = await (await fetch(probe, { headers })).json()
     for (const name of ['management', 'pageAssets', 'botDetection', 'browserAuth', 'cdp', 'etherscan', 'viewport', 'visibility']) {
       assert.ok(names.includes(name), `Missing capability ${name}`)
     }
     assert.ok(!names.some(name => name.startsWith('browser_')))
+    const picker = await browser.newPage()
+    await picker.goto(`${base}/ext/bridge-config`)
+    const refs = await picker.evaluate(async () => (await fetch('/ext/browser-tabs')).json())
+    assert.ok(refs.some(tab => tab.url === `${origin}/` && tab.ref))
+    await picker.close()
+    await page.bringToFront()
     const tabs = (method, args = {}) => tool('management', { namespace: 'tabs', method, args })
     const assets = (method, args = {}) => tool('pageAssets', { method, args })
     succeed(await tabs('activate', { tabId }))
@@ -249,6 +257,10 @@ try {
     assert.equal(await page.frame({ url: frameUrl }).locator('#upload').evaluate(input => input.files[0].name), 'capability-upload.txt')
     succeed(await tabs('update', { tabId, muted: true }))
     assert.equal(await panel.evaluate(async id => (await chrome.tabs.get(id)).mutedInfo.muted, tabId), true)
+    succeed(await tabs('group', { tabIds: [tabId] }))
+    assert.ok(await panel.evaluate(async id => (await chrome.tabs.get(id)).groupId >= 0, tabId))
+    succeed(await tabs('ungroup', { tabIds: [tabId] }))
+    succeed(await assets('list'))
     const metrics = () => tool('cdp', { method: 'call', args: { method: 'Performance.getMetrics' } })
     assert.equal((await metrics()).isError, true)
     await settings({ cdpEnabled: true })

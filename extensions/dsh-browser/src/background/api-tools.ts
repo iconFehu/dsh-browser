@@ -42,9 +42,13 @@ function unavailableError(message: string): ToolAnswer {
   return { ok: false, error: { code: 'action-failed', message } }
 }
 
-/** The approval prompt for a state-changing API tool, or undefined for reads. */
+// Profile data is outside the controlled page and cannot inherit its origin grant.
+const PROFILE_READS = new Set(['management.history.search', 'management.bookmarks.search',
+  'management.bookmarks.list', 'management.downloads.list'])
+
+/** Require explicit access to browser profile data as well as browser changes. */
 export function apiToolApproval(call: ToolCall): ApprovalPrompt | undefined {
-  if (!MUTATING_API_TOOLS.has(call.name)) return undefined
+  if (!MUTATING_API_TOOLS.has(call.name) && !PROFILE_READS.has(call.name)) return undefined
   const zh = getUiLocale() === 'zh'
   return {
     kind: 'action',

@@ -134,8 +134,9 @@ export interface Settings {
    * network capture). Off by default: while it is off every devtools call
    * raises its own approval prompt, and the origin allowlist never covers it.
    */
-  cdpEnabled?: boolean
   allowDevTools: boolean
+  /** Separately persisted permission for the fork's direct CDP interface. */
+  cdpEnabled?: boolean
   /** Origins whose state-changing actions may run without another prompt. */
   trustedActionOrigins: string[]
   /** Show an OS notification when no side panel can display an approval. */

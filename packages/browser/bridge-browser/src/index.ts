@@ -118,7 +118,7 @@ export interface Config {
 type ResolvedConfig = Required<Omit<Config, 'token'>> & Pick<Config, 'token'>
 
 export const Config: z<Config, ResolvedConfig> = z.object({
-  capabilityTools: z.boolean().default(false),
+  capabilityTools: z.boolean().default(process.env.DSH_BROWSER_TOOLS !== 'native'),
   token: z.string(),
   toolTimeoutMs: z.number().step(1).min(1).default(DEFAULT_TOOL_TIMEOUT_MS),
   snapshotMaxChars: z.number().step(1).min(MIN_SNAPSHOT_MAX_CHARS).default(DEFAULT_SNAPSHOT_MAX_CHARS),
