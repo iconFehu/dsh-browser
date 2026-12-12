@@ -28,6 +28,8 @@ import type {} from '@deepseek-ai/dsh-session-query'
 import type {} from '@deepseek-ai/dsh-experimental-worktree'
 import type { WebRoute, WebUpgradeRoute } from '@deepseek-ai/dsh-host-webserver'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
+import { bindBrowserTabMentions } from './browser-tab-mentions.ts'
+import { createBrowserTabsRoute } from './browser-tabs-route.ts'
 import { BridgeServer } from './server.ts'
 import { BrowserContextInjector } from './browser-context.ts'
 import { createBrowserToolCall, registerBrowserTools } from './tools.ts'
@@ -86,6 +88,7 @@ const INSTANCE_INFO = { pid: process.pid, startedAt: new Date().toISOString() }
 
 /** Plugin config: deployment-varying tunables only; the wire contract stays fixed. */
 export interface Config {
+  capabilityTools?: boolean
   /** Fixed bearer token. When absent, a token is generated on first boot and persisted under the dsh home (0600). */
   token?: string
   /** Per-tool-call timeout in ms. Defaults to 90000. */
@@ -114,6 +117,7 @@ export interface Config {
 type ResolvedConfig = Required<Omit<Config, 'token'>> & Pick<Config, 'token'>
 
 export const Config: z<Config, ResolvedConfig> = z.object({
+  capabilityTools: z.boolean().default(false),
   token: z.string(),
   toolTimeoutMs: z.number().step(1).min(1).default(DEFAULT_TOOL_TIMEOUT_MS),
   snapshotMaxChars: z.number().step(1).min(MIN_SNAPSHOT_MAX_CHARS).default(DEFAULT_SNAPSHOT_MAX_CHARS),
@@ -259,6 +263,18 @@ function mountBridge(
     purgeSession,
     onCapsChange: () => { syncDevToolsTools() },
   })
+
+  if (resolved.capabilityTools) {
+    ctx.effect(() => ctx.webServer.register(createBrowserTabsRoute(server, resolved.toolTimeoutMs)),
+      'bridge-browser: /ext/browser-tabs route')
+    ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
+      const decision = await next()
+      if (decision.kind === 'reject') return decision
+      const messages = await bindBrowserTabMentions(decision.messages, (ref) =>
+        server.requestTool('management.tabs.bind', { ref, append: true }, signal, resolved.toolTimeoutMs, String(agent.id)))
+      return messages === decision.messages ? decision : { ...decision, messages }
+    })
+  }
 
   const route: WebUpgradeRoute = {
     path: BRIDGE_PATH,

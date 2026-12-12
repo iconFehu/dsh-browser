@@ -76,6 +76,7 @@ describe('config', () => {
       ...VALID,
       sessionWorkspacePath: dshHomePath('browser-sessions'),
       deferSessionCreate: true,
+      capabilityTools: false,
       beacon: true,
       beaconPorts: [...BEACON_PORTS],
     })
@@ -91,6 +92,7 @@ describe('config', () => {
       deferSessionCreate: false,
       beacon: false,
     })).toEqual({
+      capabilityTools: false,
       token: 'fixed',
       toolTimeoutMs: 1,
       snapshotMaxChars: 500,

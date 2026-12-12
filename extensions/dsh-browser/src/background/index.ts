@@ -84,6 +84,8 @@ import {
   type AffinityTab,
   type TabAffinityDecision,
 } from './tab-affinity.ts'
+import { TabRecency } from './tab-recency.ts'
+import { tabRefFromChrome, type BrowserTabRef } from './tab-registry.ts'
 import { bindOpenedTabAffinity } from './open-tab-binding.ts'
 import { FocusedWindowTracker } from './focused-window.ts'
 import { SelectionTracker, type SelectionSource } from './selection.ts'
@@ -268,8 +270,8 @@ const STORAGE_KEY = 'dshSettings'
 const TAB_AFFINITY_STORAGE_KEY = 'dshTabAffinity'
 
 type StoredTabAffinity =
-  | { controlledTabId: number; keptActiveTabId?: number; pinned?: true; sessionTabs?: Record<string, AffinityTab>; focusedSessionId?: string }
-  | { lost: true; sessionTabs?: Record<string, AffinityTab>; focusedSessionId?: string }
+  | { controlledTabId: number; keptActiveTabId?: number; pinned?: true; sessionTabs?: Record<string, AffinityTab>; sessionMembers?: Record<string, AffinityTab[]>; focusedSessionId?: string }
+  | { lost: true; sessionTabs?: Record<string, AffinityTab>; sessionMembers?: Record<string, AffinityTab[]>; focusedSessionId?: string }
 
 let settings: Settings = { ...SETTINGS_DEFAULTS }
 let unrestrictedAccessActive = SETTINGS_DEFAULTS.unrestrictedBrowserAccess
@@ -813,6 +815,7 @@ function summarizeTab(tab: chrome.tabs.Tab): AffinityTab | null {
 function storedAffinity(): StoredTabAffinity | null {
   const state = tabAffinity.snapshot()
   const sessionTabs = tabAffinity.sessionMap()
+  const sessionMembers = tabAffinity.sessionMembersMap()
   const hasSessionTabs = Object.keys(sessionTabs).length > 0
   const focusedSessionId = tabAffinity.focusedSession()
   const focus = focusedSessionId === null ? {} : { focusedSessionId }
@@ -824,12 +827,13 @@ function storedAffinity(): StoredTabAffinity | null {
         : {}),
       ...(state.pinned ? { pinned: true as const } : {}),
       ...(hasSessionTabs ? { sessionTabs } : {}),
+      ...(hasSessionTabs ? { sessionMembers } : {}),
       ...focus,
     }
   }
   return state.status === 'lost'
-    ? { lost: true, ...(hasSessionTabs ? { sessionTabs } : {}), ...focus }
-    : (hasSessionTabs ? { lost: true, sessionTabs, ...focus } : null)
+    ? { lost: true, ...(hasSessionTabs ? { sessionTabs, sessionMembers } : {}), ...focus }
+    : (hasSessionTabs ? { lost: true, sessionTabs, sessionMembers, ...focus } : null)
 }
 
 function persistTabAffinity(): void {
@@ -897,6 +901,7 @@ async function restoreTabAffinity(): Promise<void> {
     if (typeof controlledTabId === 'number' && Number.isInteger(controlledTabId) && controlledTabId >= 0) {
       const keptActiveTabId = (candidate as { keptActiveTabId?: unknown }).keptActiveTabId
       const sessionTabs = (candidate as { sessionTabs?: Record<string, AffinityTab> }).sessionTabs
+      const sessionMembers = (candidate as { sessionMembers?: Record<string, AffinityTab[]> }).sessionMembers
       record = {
         controlledTabId,
         ...(typeof keptActiveTabId === 'number' && Number.isInteger(keptActiveTabId) && keptActiveTabId >= 0
@@ -904,13 +909,16 @@ async function restoreTabAffinity(): Promise<void> {
           : {}),
         ...((candidate as { pinned?: unknown }).pinned === true ? { pinned: true as const } : {}),
         ...(typeof sessionTabs === 'object' && sessionTabs !== null ? { sessionTabs } : {}),
+        ...(typeof sessionMembers === 'object' && sessionMembers !== null ? { sessionMembers } : {}),
         ...focus,
       }
     } else if ((candidate as { lost?: unknown } | undefined)?.lost === true) {
       const sessionTabs = (candidate as { sessionTabs?: Record<string, AffinityTab> }).sessionTabs
+      const sessionMembers = (candidate as { sessionMembers?: Record<string, AffinityTab[]> }).sessionMembers
       record = {
         lost: true,
         ...(typeof sessionTabs === 'object' && sessionTabs !== null ? { sessionTabs } : {}),
+        ...(typeof sessionMembers === 'object' && sessionMembers !== null ? { sessionMembers } : {}),
         ...focus,
       }
     }
@@ -933,6 +941,22 @@ async function restoreTabAffinity(): Promise<void> {
       }
     }
     tabAffinity.restoreSessionTabs(restoredSessions)
+  }
+  if (record?.sessionMembers !== undefined) {
+    const restoredMembers: Record<string, AffinityTab[]> = {}
+    for (const [sid, storedTabs] of Object.entries(record.sessionMembers)) {
+      if (!Array.isArray(storedTabs)) continue
+      const liveTabs: AffinityTab[] = []
+      for (const storedTab of storedTabs) {
+        if (typeof storedTab?.tabId !== 'number' || !Number.isInteger(storedTab.tabId) || storedTab.tabId < 0) continue
+        try {
+          const live = summarizeTab(await chrome.tabs.get(storedTab.tabId))
+          if (live !== null) liveTabs.push(live)
+        } catch { /* closed tab */ }
+      }
+      restoredMembers[sid] = liveTabs
+    }
+    tabAffinity.restoreSessionMembers(restoredMembers)
   }
   tabAffinity.restoreFocusedSession(record?.focusedSessionId ?? null)
 
@@ -1114,10 +1138,15 @@ function bindOpenedTab(
   const summary = summarizeTab(tab)
   if (summary === null) return false
   const sid = sessionId?.trim()
-  bindOpenedTabAffinity(tabAffinity, summary, {
-    active: options.active,
-    sessionId: sid,
-  })
+  if (sid !== undefined && sid !== '' && tabAffinity.getSessionTab(sid) !== undefined) {
+    tabAffinity.addSessionTab(sid, summary)
+    if (options.active !== false) tabAffinity.selectSessionTab(sid, summary)
+  } else {
+    bindOpenedTabAffinity(tabAffinity, summary, {
+      active: options.active,
+      sessionId: sid,
+    })
+  }
   if (sid !== undefined && sid !== '') {
     void pageSessionContexts.ready.then(() => {
       pageSessionContexts.bind(sid, { id: summary.tabId, ...summary })
@@ -1359,7 +1388,50 @@ async function followModelSelectedTab(tab: chrome.tabs.Tab, sessionId?: string):
   const summary = summarizeTab(tab)
   if (summary === null) throw new Error('the selected tab has no usable identifier')
   await pageSessionContexts.ready
+  if (sessionId !== undefined && tabAffinity.selectSessionTab(sessionId, summary)) {
+    pageSessionContexts.bind(sessionId, { id: summary.tabId, ...summary })
+    persistTabAffinity()
+    broadcastTabAffinity()
+    return
+  }
+  if (sessionId !== undefined) {
+    tabAffinity.addSessionTab(sessionId, summary)
+    tabAffinity.selectSessionTab(sessionId, summary)
+    pageSessionContexts.bind(sessionId, { id: summary.tabId, ...summary })
+    persistTabAffinity()
+    broadcastTabAffinity()
+    return
+  }
   commitTabAffinityRebind(summary, sessionId, 'background')
+}
+
+const tabRecency = new TabRecency()
+
+/** Public refs for every http(s) tab, for the panel and Web Client @tab pickers. */
+async function listBrowserTabRefs(): Promise<BrowserTabRef[]> {
+  const tabs = await chrome.tabs.query({})
+  const recency = await tabRecency.forTabs(tabs)
+  return tabs.map((tab) => tabRefFromChrome(tab, recency.get(tab.id ?? -1) ?? 0))
+    .filter((tab): tab is BrowserTabRef => tab !== null)
+    .sort((a, b) => b.updatedAt - a.updatedAt || a.title.localeCompare(b.title) || a.url.localeCompare(b.url))
+}
+
+/** Bind the session to the tab the user picked by opaque ref. */
+async function bindTabRef(ref: string, sessionId?: string, append = false): Promise<AffinityTab> {
+  const tabs = await chrome.tabs.query({})
+  const selected = tabs.find((tab) => tabRefFromChrome(tab)?.ref === ref)
+  const summary = selected === undefined ? null : summarizeTab(selected)
+  if (summary === null) throw new Error('The selected browser tab is no longer available')
+  await pageSessionContexts.ready
+  if (append && sessionId !== undefined) {
+    tabAffinity.addSessionTab(sessionId, summary)
+    pageSessionContexts.bind(sessionId, { id: summary.tabId, ...summary })
+    persistTabAffinity()
+    broadcastTabAffinity()
+  } else {
+    commitTabAffinityRebind(summary, sessionId, 'active')
+  }
+  return summary
 }
 
 /** 把协商的快照预算下发到受控页（尚未绑定时使用活动页）。 */
@@ -1426,6 +1498,9 @@ function routeToolCall(call: ToolCall): void {
     const controlledTabId = call.sessionId === undefined
       ? affinity.controlled?.tabId
       : tabAffinity.getSessionTab(call.sessionId)?.tabId
+    const controlledTabIds = call.sessionId === undefined
+      ? controlledTabId === undefined ? [] : [controlledTabId]
+      : tabAffinity.getSessionTabs(call.sessionId).map((tab) => tab.tabId)
     return dispatchToolCall(
       call,
       sharePageContent,
@@ -1437,6 +1512,7 @@ function routeToolCall(call: ToolCall): void {
       {
         unrestrictedAccess,
         ...(controlledTabId === undefined ? {} : { controlledTabId }),
+        controlledTabIds,
         followTab: (tab) => followModelSelectedTab(tab, call.sessionId),
         input: inputRuntime,
         commitAction,
@@ -1444,7 +1520,17 @@ function routeToolCall(call: ToolCall): void {
       },
     )
   }
-  void (isTabManagementTool(call.name)
+  const picker = async (): Promise<ToolAnswer> => {
+    await affinityReady
+    if (controller.signal.aborted) throw new Error('Tab selection cancelled')
+    const value = call.name === 'management.tabs.refs'
+      ? await listBrowserTabRefs()
+      : await bindTabRef(String(call.args.ref), call.sessionId, true)
+    return { ok: true, result: { text: JSON.stringify(value) } }
+  }
+  void (call.name === 'management.tabs.refs' || call.name === 'management.tabs.bind'
+    ? picker()
+    : isTabManagementTool(call.name)
     ? managementDispatch()
     : isDevToolsTool(call.name)
     ? dispatchDevToolsTool(call, controller.signal)
@@ -2239,6 +2325,7 @@ chrome.notifications.onClicked.addListener((notificationId) => {
 // ---- Tab affinity ----
 
 chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+  void tabRecency.activated(tabId)
   void affinityReady.then(() => {
     const activationRevision = focusedWindow.acceptActivation(windowId)
     if (activationRevision === null) return
@@ -2260,6 +2347,7 @@ chrome.tabs.onUpdated.addListener((tabId, _changeInfo, tab) => {
 })
 
 chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
+  void tabRecency.replace(removedTabId, addedTabId)
   // The old document is gone even though Chrome transfers the tab identity.
   broadcastSelections(selections.clearTab(removedTabId))
   void pageSessionContexts.ready.then(() => {
@@ -2287,6 +2375,7 @@ chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
 })
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  void tabRecency.removed(tabId)
   broadcastSelections(selections.clearTab(tabId))
   void pageSessionContexts.ready.then(() => {
     pageSessionContexts.removeTab(tabId)

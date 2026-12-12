@@ -392,3 +392,12 @@ export function parseBridgeConfigPayload(value: unknown): BridgeConfigPayload | 
     ...(typeof body.startedAt === 'string' && body.startedAt !== '' ? { startedAt: body.startedAt } : {}),
   }
 }
+
+export interface BrowserTabRef {
+  ref: string
+  windowId: number
+  title: string
+  url: string
+  favIconUrl?: string
+  updatedAt: number
+}

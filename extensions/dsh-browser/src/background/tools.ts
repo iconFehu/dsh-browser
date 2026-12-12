@@ -143,6 +143,7 @@ export interface TabManagementContext {
   /** Skip all browser approval prompts after the user enables unrestricted access. */
   unrestrictedAccess: boolean
   /** Controlled tab for the calling session, when one still exists. */
+  controlledTabIds?: number[]
   controlledTabId?: number
   /** Rebind subsequent tools to one existing tab without activating it. */
   followTab?: (tab: chrome.tabs.Tab) => void | Promise<void>
@@ -1052,7 +1053,10 @@ async function dispatchTabManagementTool(
         windowId: tab.windowId,
         index: tab.index,
         active: tab.active,
-        controlled: tab.id === context.controlledTabId,
+        controlled: tab.id === context.controlledTabId || context.controlledTabIds?.includes(tab.id) === true,
+        pinned: tab.pinned === true,
+        muted: tab.mutedInfo?.muted === true,
+        groupId: tab.groupId ?? -1,
         title: tab.title ?? '',
         url: tabUrl(tab),
       }))
