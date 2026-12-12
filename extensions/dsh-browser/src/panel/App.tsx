@@ -580,7 +580,9 @@ function ApprovalDialog({
         </div>
         <div className="approval-actions">
           <button className="deny" autoFocus onClick={() => onDecision('deny')}>{copy.approval.deny}</button>
-          <button className="allow" onClick={() => onDecision('allow-once')}>{copy.approval.allowOnce}</button>
+          <button className="allow" onClick={() => onDecision('allow-once')}>{request.kind === 'handoff'
+            ? (getUiLocale() === 'zh' ? '我已登录' : "I've signed in")
+            : copy.approval.allowOnce}</button>
           {!devTools && request.kind === 'read' && (
             <button className="read-always" onClick={() => onDecision('always-allow-reads')}>{copy.approval.alwaysAllowReads}</button>
           )}
@@ -944,6 +946,7 @@ export function App(): React.JSX.Element {
         token: raw?.token ?? '',
         sharePageContent: raw?.sharePageContent ?? 'auto',
         unrestrictedBrowserAccess: raw?.unrestrictedBrowserAccess ?? false,
+        cdpEnabled: raw?.cdpEnabled ?? false,
         allowDevTools: raw?.allowDevTools ?? false,
         trustedActionOrigins: raw?.trustedActionOrigins ?? [],
         approvalNotifications: raw?.approvalNotifications ?? true,
@@ -956,6 +959,11 @@ export function App(): React.JSX.Element {
   // Developer-tools state lives in the background: it owns the debugger
   // attachment and reports every change here.
   const [devToolsStatus, setDevToolsStatus] = useState<DevToolsStatus | null>(null)
+  useEffect(() => api.onBotDetection?.(({ hostname }) => {
+    setNotice(locale === 'zh'
+      ? `请在 ${hostname ?? '当前页面'} 手动完成验证。`
+      : `Complete verification on ${hostname ?? 'the current page'} to continue.`)
+  }), [api, locale])
   useEffect(() => api.onDevToolsStatus(setDevToolsStatus), [api])
 
   // Discovery state reported by the background. 'not-found' is terminal for the
@@ -2657,6 +2665,22 @@ export function App(): React.JSX.Element {
                 ? current
                 : { ...current, unrestrictedBrowserAccess: event.target.checked })}
             />
+            <span className="setting-toggle-control" aria-hidden="true"><span /></span>
+          </label>
+          <label className="setting-toggle">
+            <span className="setting-toggle-copy">
+              <strong>{locale === 'zh' ? '浏览器开发者模式（CDP）' : 'Browser developer mode (CDP)'}</strong>
+              <small>{locale === 'zh'
+                ? '高权限。开启后，模型可在受控标签页执行脚本、模拟输入、读取网络数据和导出文件。关闭会断开 CDP 连接。'
+                : 'Allows scripts, simulated input, network access and local exports on controlled tabs. Turning this off disconnects CDP.'}</small>
+            </span>
+            <input className="setting-toggle-input" type="checkbox"
+              disabled={devToolsStatus?.supported === false}
+              checked={settings?.cdpEnabled ?? false}
+              onChange={(event) => {
+                const cdpEnabled = event.target.checked
+                setSettings((current) => current && { ...current, cdpEnabled })
+              }} />
             <span className="setting-toggle-control" aria-hidden="true"><span /></span>
           </label>
           <div className="setting-toggle-row">

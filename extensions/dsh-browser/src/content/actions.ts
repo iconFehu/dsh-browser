@@ -10,6 +10,7 @@
  * @module
  */
 
+import { recentTokenTransfers } from './adapters/etherscan/index.ts'
 import { pageText, truncate } from './extract.ts'
 import { findElements, LocatorError, parseLocatorQuery, renderFound } from './find.ts'
 import type { ElementIds } from './ids.ts'
@@ -223,6 +224,8 @@ export async function runAction(action: string, args: Record<string, unknown>, c
       return historyAction(1)
     case 'browser_reload':
       return reloadAction()
+    case 'etherscan.recentTokenTransfers':
+      return recentTokenTransfers(args, ctx.budget.maxChars)
     case 'browser_get_text':
       return getTextAction(args)
     case 'browser_wait':

@@ -1,6 +1,6 @@
 /** Shared panel/background contract for browser action approval. */
 
-export type ApprovalKind = 'read' | 'action'
+export type ApprovalKind = 'read' | 'action' | 'handoff'
 export type ApprovalDecision = 'deny' | 'allow-once' | 'always-allow-reads' | 'trust-session'
 /** Background authorization result; transport failures must not masquerade as a user decision. */
 export type ApprovalAuthorization = 'approved' | 'denied' | 'unavailable' | 'timed-out' | 'cancelled'

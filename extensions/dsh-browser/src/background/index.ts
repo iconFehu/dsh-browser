@@ -84,6 +84,28 @@ import {
   type AffinityTab,
   type TabAffinityDecision,
 } from './tab-affinity.ts'
+import { API_TOOL_NAMES, dispatchApiTool } from './api-tools.ts'
+import { createCapabilityDebugger } from './cdp/instance.ts'
+import { BrowserTurnLifecycle, type BrowserTurn } from './browser-turns.ts'
+import {
+  CDP_DEBUGGER_GATE_TOOLS,
+  CDP_DEVELOPER_MODE_HINT,
+  CDP_OBSERVATION_TOOLS,
+  dispatchCdpDebuggerGate,
+  dispatchCdpObservation,
+  dispatchCdpRawCall,
+  normalizeCdpWireName,
+  resolveCdpCall,
+} from './cdp/tools.ts'
+import {
+  BROWSER_CAPABILITY_TOOL_NAMES,
+  TAB_CAPABILITY_TOOL_NAMES,
+  dispatchCapabilityTool,
+  clearTabCapabilityState,
+  type BotDetectionReason,
+  type CapabilityDeps,
+} from './capability-tools.ts'
+import { BrowserEventLog, installBrowserEventListeners } from './browser-events.ts'
 import { TabRecency } from './tab-recency.ts'
 import { tabRefFromChrome, type BrowserTabRef } from './tab-registry.ts'
 import { bindOpenedTabAffinity } from './open-tab-binding.ts'
@@ -112,6 +134,7 @@ export interface Settings {
    * network capture). Off by default: while it is off every devtools call
    * raises its own approval prompt, and the origin allowlist never covers it.
    */
+  cdpEnabled?: boolean
   allowDevTools: boolean
   /** Origins whose state-changing actions may run without another prompt. */
   trustedActionOrigins: string[]
@@ -302,6 +325,12 @@ const debuggerBroker = createDebuggerBroker({
   onStateChange: () => { broadcastDevToolsState() },
 })
 
+const cdpObservation = createCapabilityDebugger(debuggerBroker)
+const browserEvents = new BrowserEventLog()
+installBrowserEventListeners(browserEvents, chrome)
+cdpObservation.addDetachHandler(clearTabCapabilityState)
+const browserTurns = new BrowserTurnLifecycle(cdpObservation)
+
 /** Trusted input channel handed to the tool dispatcher. */
 const inputRuntime: InputRuntime = {
   supported: devToolsCapability,
@@ -447,6 +476,7 @@ async function persistSettings(next: Partial<Settings>): Promise<void> {
   const changesDevTools = typeof next.allowDevTools === 'boolean'
   const revokesDevTools = changesDevTools && (settings.allowDevTools || sessionDevToolsGrant) && !updated.allowDevTools
   settings = updated
+  if (!updated.cdpEnabled) cdpObservation.setDeveloperMode(false)
   if (tabAffinity.setAlwaysStay(!updated.askOnTabSwitch)) broadcastTabAffinity()
   if (!updated.unrestrictedBrowserAccess) unrestrictedAccessActive = false
   if (revokesDevTools) sessionDevToolsGrant = false
@@ -471,6 +501,7 @@ async function persistSettings(next: Partial<Settings>): Promise<void> {
   })
   settingsPersistence = write.catch(() => {})
   await write
+  if (persisted.cdpEnabled && settings.cdpEnabled) cdpObservation.setDeveloperMode(true)
   if (changesUnrestrictedAccess
     && accessRevision === unrestrictedAccessRevision
     && settings.unrestrictedBrowserAccess
@@ -509,6 +540,7 @@ function normalizeSettings(candidate: Settings): Settings {
     unrestrictedBrowserAccess: candidate.unrestrictedBrowserAccess === true,
     // A browser without a debugger API can never use the developer tools, so
     // the persisted choice is kept but the runtime path stays disabled.
+    cdpEnabled: candidate.cdpEnabled === true && devToolsCapability,
     allowDevTools: candidate.allowDevTools === true && devToolsCapability,
     trustedActionOrigins: trusted,
     approvalNotifications: candidate.approvalNotifications !== false,
@@ -527,6 +559,7 @@ watchUiLocalePreference()
 let settingsLoaded = false
 const settingsReady = loadSettings().then((loaded) => {
   settings = loaded
+  cdpObservation.setDeveloperMode(loaded.cdpEnabled === true)
   unrestrictedAccessActive = loaded.unrestrictedBrowserAccess
   tabAffinity.setAlwaysStay(!loaded.askOnTabSwitch)
   settingsLoaded = true
@@ -725,6 +758,12 @@ function recordSelection(tab: chrome.tabs.Tab, frameId: number, value: unknown):
 function broadcastEvent(frame: ServerFrame): void {
   for (const port of panelPorts) {
     try { port.postMessage({ type: 'event', frame }) } catch { /* port already closed */ }
+  }
+}
+
+function broadcastBotDetection(report: { reason: BotDetectionReason; hostname: string | null }): void {
+  for (const port of panelPorts) {
+    try { port.postMessage({ type: 'bot-detection', ...report }) } catch { /* port already closed */ }
   }
 }
 
@@ -1157,6 +1196,20 @@ function bindOpenedTab(
   return true
 }
 
+async function requestHandoff(
+  prompt: ApprovalPrompt,
+  signal: AbortSignal,
+  windowId: number,
+  sessionId: string | undefined,
+  timeoutMs: number,
+): Promise<ApprovalAuthorization> {
+  if (signal.aborted) return 'cancelled'
+  const result = await approvals.request(prompt, signal, windowId, sessionId, timeoutMs)
+  if (signal.aborted) return 'cancelled'
+  if (result.status !== 'decision') return result.status
+  return result.decision === 'allow-once' ? 'approved' : 'denied'
+}
+
 async function authorizeToolCall(
   prompt: ApprovalPrompt,
   signal: AbortSignal,
@@ -1454,11 +1507,66 @@ async function pushBudgetToControlledTab(negotiated: BridgeCaps): Promise<void> 
   }
 }
 
+/** Run a `cdp.*` call: observation allowlist, legacy debugger no-ops, or raw passthrough (developer mode). */
+function dispatchCdpCall(
+  call: ToolCall,
+  target: Pick<chrome.tabs.Tab, 'id' | 'url' | 'windowId'>,
+  sharePageContent: Settings['sharePageContent'],
+  signal: AbortSignal,
+  unrestrictedAccess: boolean,
+  turn: BrowserTurn,
+): Promise<ToolAnswer> {
+  if (sharePageContent === 'off' && ['cdp.call', 'cdp.events'].includes(call.name)) {
+    return Promise.resolve({ ok: false, error: { code: 'content-unavailable', message: 'Page sharing is off.' } })
+  }
+  const manager = target.id === undefined ? cdpObservation : cdpObservation.forTab(target.id, turn.signal)
+  const wireName = normalizeCdpWireName(call.name)
+  const authorize = (prompt: ApprovalPrompt) => authorizeToolCall(prompt, signal, target.windowId, call.sessionId, unrestrictedAccess)
+  if (CDP_DEBUGGER_GATE_TOOLS.has(wireName)) {
+    return dispatchCdpDebuggerGate({ ...call, name: wireName }, {
+      manager,
+      tab: target,
+      sessionId: call.sessionId,
+      authorize,
+      signal,
+    })
+  }
+  const observation = resolveCdpCall(call)
+  if (observation !== undefined && CDP_OBSERVATION_TOOLS.has(observation.name)) {
+    return dispatchCdpObservation(observation, {
+      manager,
+      tab: target,
+      sharePageContent,
+      authorize,
+      signal,
+    })
+  }
+  // Non-allowlisted cdp.call: unrestricted when developer mode is on (attach enforces the gate).
+  if (wireName === 'cdp.call') {
+    return dispatchCdpRawCall(call, {
+      manager,
+      tab: target,
+      sessionId: call.sessionId,
+      authorize,
+      signal,
+    })
+  }
+  return Promise.resolve({
+    ok: false,
+    error: {
+      code: 'action-failed',
+      message: `Unsupported CDP request: ${call.name}${typeof call.args.method === 'string' ? ` ${call.args.method}` : ''}. ${CDP_DEVELOPER_MODE_HINT}`,
+    },
+  })
+}
+
 /** Route one tool.call frame to the user-approved controlled tab. */
 function routeToolCall(call: ToolCall): void {
   if (bridge === null) return
+  const turn = browserTurns.current(call.sessionId)
   activeToolCalls.get(call.id)?.controller.abort()
   const controller = new AbortController()
+  const cancelTurn = (): void => { if (!activeCall.committed) controller.abort() }
   const unrestrictedAccess = unrestrictedAccessEnabled()
   let settle!: () => void
   const activeCall: ActiveToolCall = {
@@ -1470,6 +1578,8 @@ function routeToolCall(call: ToolCall): void {
     settled: new Promise<void>((resolve) => { settle = resolve }),
     settle: () => { settle() },
   }
+  if (turn.signal.aborted) controller.abort()
+  else turn.signal.addEventListener('abort', cancelTurn, { once: true })
   activeToolCalls.set(call.id, activeCall)
   unsettledToolCalls.add(activeCall)
   const commitAction = (): void => { activeCall.committed = true }
@@ -1520,6 +1630,24 @@ function routeToolCall(call: ToolCall): void {
       },
     )
   }
+  const capabilityDeps = (
+    tab: Pick<chrome.tabs.Tab, 'id' | 'url' | 'windowId'> | undefined,
+    windowId: number,
+  ): CapabilityDeps => ({
+    ...(tab === undefined ? {} : { tab }),
+    sharePageContent,
+    authorize: (prompt) => authorizeToolCall(prompt, controller.signal, windowId, call.sessionId, unrestrictedAccess),
+    handoff: (prompt, timeoutMs) => requestHandoff(prompt, controller.signal, windowId, call.sessionId, timeoutMs),
+    cdp: tab?.id === undefined ? cdpObservation : cdpObservation.forTab(tab.id, turn.signal),
+    events: browserEvents,
+    notifyBotDetection: broadcastBotDetection,
+    signal: controller.signal,
+  })
+  const browserCapabilityDispatch = async (): Promise<ToolAnswer> => {
+    let windowId: number | undefined
+    try { windowId = (await chrome.windows.getLastFocused()).id } catch { /* approvals report unavailable */ }
+    return dispatchCapabilityTool(call, capabilityDeps(undefined, windowId ?? 0))
+  }
   const picker = async (): Promise<ToolAnswer> => {
     await affinityReady
     if (controller.signal.aborted) throw new Error('Tab selection cancelled')
@@ -1530,6 +1658,8 @@ function routeToolCall(call: ToolCall): void {
   }
   void (call.name === 'management.tabs.refs' || call.name === 'management.tabs.bind'
     ? picker()
+    : BROWSER_CAPABILITY_TOOL_NAMES.has(call.name)
+    ? browserCapabilityDispatch()
     : isTabManagementTool(call.name)
     ? managementDispatch()
     : isDevToolsTool(call.name)
@@ -1550,6 +1680,13 @@ function routeToolCall(call: ToolCall): void {
         ))
     : resolveToolTab(call.sessionId).then((target) => 'ok' in target
       ? target
+      : API_TOOL_NAMES.has(call.name)
+      ? dispatchApiTool(call, target.id ?? 0,
+          (prompt) => authorizeToolCall(prompt, controller.signal, target.windowId, call.sessionId, unrestrictedAccess))
+      : TAB_CAPABILITY_TOOL_NAMES.has(call.name)
+      ? dispatchCapabilityTool(call, capabilityDeps(target, target.windowId))
+      : call.name.startsWith('cdp.')
+      ? dispatchCdpCall(call, target, sharePageContent, controller.signal, unrestrictedAccess, turn)
       : dispatchToolCall(
           call,
           sharePageContent,
@@ -1610,6 +1747,7 @@ function routeToolCall(call: ToolCall): void {
     },
   ).finally(() => {
     if (expiryTimer !== undefined) clearTimeout(expiryTimer)
+    turn.signal.removeEventListener('abort', cancelTurn)
     unsettledToolCalls.delete(activeCall)
     activeCall.settle()
     if (activeToolCalls.get(call.id) === activeCall) activeToolCalls.delete(call.id)
@@ -1786,6 +1924,7 @@ async function startBridge(): Promise<void> {
       onStateChange: (state) => {
         if (state !== 'connected') {
           cancelAllToolCalls()
+          browserTurns.reset()
           interactionResponses.failAll(responseMessages().disconnected)
           transientEvents.clear()
         }
@@ -1796,6 +1935,7 @@ async function startBridge(): Promise<void> {
       onFrame: (frame) => {
         if (frame.t === 'event') {
           transientEvents.ingest(frame)
+          browserTurns.ingest(frame)
           broadcastEvent(frame)
         }
         else if (frame.t === 'tool.call') routeToolCall(frame)
@@ -1936,6 +2076,7 @@ chrome.runtime.onConnect.addListener((port) => {
   // idempotent, but a double click must not race two acknowledgements.
   const tabAffinityReturns = new Set<string>()
   panelPorts.add(port)
+  cdpObservation.setPanelActive(true)
   if (wasIdle) armBridgeKeepalive()
   void settingsReady.then(syncSelectionWatch)
   void settingsReady.then(() => {
@@ -2070,7 +2211,7 @@ chrome.runtime.onConnect.addListener((port) => {
         // The user asked for an immediate detach from the settings page; keep
         // the persisted allowance but drop the current attachment.
         const request = message as { id?: unknown }
-        void devTools.detachAll().then(
+        void Promise.all([cdpObservation.retract(), devTools.detachAll()]).then(
           () => {
             broadcastDevToolsState()
             if (typeof request.id === 'string') {
@@ -2295,6 +2436,7 @@ chrome.runtime.onConnect.addListener((port) => {
     syncSelectionWatch()
     if (panelPorts.size === 0) {
       sessionDevToolsGrant = false
+      cdpObservation.setPanelActive(false)
       cancelDevToolsCalls()
       bridgeStartRevision += 1
       bridge?.suspendReconnect()
@@ -2339,6 +2481,7 @@ chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
 })
 
 chrome.tabs.onUpdated.addListener((tabId, _changeInfo, tab) => {
+  if (tab.url && !/^https?:\/\//i.test(tab.url)) void cdpObservation.retract(tabId)
   void affinityReady.then(() => {
     if (!tabAffinity.tracks(tabId)) return
     const summary = summarizeTab(tab)
@@ -2348,6 +2491,7 @@ chrome.tabs.onUpdated.addListener((tabId, _changeInfo, tab) => {
 
 chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
   void tabRecency.replace(removedTabId, addedTabId)
+  void cdpObservation.retract(removedTabId)
   // The old document is gone even though Chrome transfers the tab identity.
   broadcastSelections(selections.clearTab(removedTabId))
   void pageSessionContexts.ready.then(() => {
@@ -2376,6 +2520,8 @@ chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   void tabRecency.removed(tabId)
+  void cdpObservation.retract(tabId)
+  clearTabCapabilityState(tabId)
   broadcastSelections(selections.clearTab(tabId))
   void pageSessionContexts.ready.then(() => {
     pageSessionContexts.removeTab(tabId)
@@ -2415,6 +2561,7 @@ chrome.webNavigation.onCommitted.addListener(({ tabId, frameId }) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   resetInputState(tabId)
   devTools.releaseTab(tabId)
+  clearTabCapabilityState(tabId)
 })
 
 // Ports are cleaned up by their own disconnect; only the window's quote is

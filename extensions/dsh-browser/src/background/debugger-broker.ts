@@ -22,7 +22,7 @@ import {
 } from './debugger-session.ts'
 
 /** Feature that holds an attachment. */
-export type DebuggerOwner = 'devtools' | 'input'
+export type DebuggerOwner = 'devtools' | 'input' | 'capability'
 
 /** One feature's hold on a tab's debugger. */
 export interface DebuggerLease {

@@ -5,7 +5,10 @@ import type { TabFrame } from './frames.ts'
 import type { ApprovalAuthorization, ApprovalPrompt } from '../security/approval.ts'
 import { getUiLocale, type UiLocale } from '../i18n.ts'
 
-const PAGE_READS = new Set(['browser_snapshot', 'browser_get_text'])
+const PAGE_READS = new Set(['browser_snapshot', 'browser_get_text',
+  'etherscan.recentTokenTransfers', 'pageAssets.list', 'cdp.diagnostics', 'cdp.network',
+  'cdp.getResponseBody', 'cdp.performance', 'cdp.dom', 'cdp.captureScreenshot', 'cdp.exportPdf',
+])
 const STATE_CHANGING_ACTIONS = new Set([
   'browser_click',
   'browser_type',

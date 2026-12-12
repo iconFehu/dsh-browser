@@ -58,6 +58,7 @@ export const MIN_SNAPSHOT_MAX_CHARS = 500
 export type ToolErrorCode =
   | 'no-active-tab'
   | 'content-unavailable'
+  | 'feature-unavailable'
   | 'action-failed'
   | 'timeout'
   | 'bridge-closed'

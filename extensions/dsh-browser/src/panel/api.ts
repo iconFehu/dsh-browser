@@ -156,7 +156,8 @@ interface DevToolsDetachResultMessage {
   error?: { message?: unknown }
 }
 
-type BackgroundMessage = RpcResultMessage | RespondResultMessage | SettingsResultMessage | StatusMessage | EventMessage | ApprovalRequestMessage | ApprovalResolvedMessage | TabAffinityMessage | TabAffinityRebindResultMessage | TabAffinityReturnResultMessage | SelectionMessage | SessionResumeHintMessage | DevToolsStatusMessage | DevToolsDetachResultMessage | DiscoveryProgressMessage | DiscoveryResultMessage
+interface BotDetectionNotice { reason: string; hostname: string | null }
+type BackgroundMessage = (BotDetectionNotice & { type: 'bot-detection' }) | RpcResultMessage | RespondResultMessage | SettingsResultMessage | StatusMessage | EventMessage | ApprovalRequestMessage | ApprovalResolvedMessage | TabAffinityMessage | TabAffinityRebindResultMessage | TabAffinityReturnResultMessage | SelectionMessage | SessionResumeHintMessage | DevToolsStatusMessage | DevToolsDetachResultMessage | DiscoveryProgressMessage | DiscoveryResultMessage
 
 /** Structured gateway failure retained for product-level error handling. */
 export class PanelRpcError extends Error {
@@ -189,6 +190,7 @@ export interface PanelApi {
   onTabAffinity(callback: (state: TabAffinityState) => void): () => void
   onSelection(callback: (selection: PageSelection | null) => void): () => void
   onSessionResumeHint(callback: (sessionId: string | null) => void): () => void
+  onBotDetection?(callback: (notice: BotDetectionNotice) => void): () => void
   onDevToolsStatus(callback: (status: DevToolsStatus) => void): () => void
   /** Detach the debugger now, keeping the developer-tools setting as it is. */
   detachDevTools(): Promise<void>
@@ -237,6 +239,7 @@ export function connectPanel(): PanelApi {
     resolve: () => void
     reject: (error: Error) => void
   }>()
+  const botDetectionListeners = new Set<(notice: BotDetectionNotice) => void>()
   const statusListeners = new Set<(state: BridgeState, caps: BridgeCaps | null, discovery: DiscoveryStatus, address?: string) => void>()
   const discoveryProgressListeners = new Set<(progress: DiscoveryProgress) => void>()
   const pendingScans = new Map<string, { resolve: (instances: BridgeInstance[]) => void; reject: (error: Error) => void }>()
@@ -361,6 +364,9 @@ export function connectPanel(): PanelApi {
       }
       case 'session.resume-hint':
         for (const listener of sessionResumeHintListeners) listener(msg.sessionId)
+        break
+      case 'bot-detection':
+        for (const listener of botDetectionListeners) listener(msg)
         break
       case 'devtools.status':
         for (const listener of devToolsStatusListeners) listener({
@@ -567,6 +573,10 @@ export function connectPanel(): PanelApi {
     onSessionResumeHint(callback) {
       sessionResumeHintListeners.add(callback)
       return () => { sessionResumeHintListeners.delete(callback) }
+    },
+    onBotDetection(callback) {
+      botDetectionListeners.add(callback)
+      return () => { botDetectionListeners.delete(callback) }
     },
     onDevToolsStatus(callback) {
       devToolsStatusListeners.add(callback)
