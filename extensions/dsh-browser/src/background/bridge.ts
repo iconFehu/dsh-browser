@@ -9,6 +9,7 @@
  * @module
  */
 
+import { NextSocket, type BridgeSocket } from './next-transport.ts'
 import type { BridgeCaps, ClientFrame, ServerFrame } from '@yuxianglin/dsh-bridge-browser/src/protocol.ts'
 import {
   DEFAULT_SNAPSHOT_MAX_CHARS,
@@ -27,7 +28,7 @@ export interface BridgeSinks {
 }
 
 /** Resolve whether opening a WebSocket is expected to succeed. */
-type BridgeProbe = (url: string) => Promise<boolean>
+type BridgeProbe = (url: string) => Promise<boolean | 'signed-in-tab'>
 
 const BACKOFF_BASE_MS = 500
 const BACKOFF_MAX_MS = 10_000
@@ -37,7 +38,7 @@ const HELLO_ACK_TIMEOUT_MS = 5_000
  * Owns one WebSocket connection generation and the reconnect loop.
  */
 export class BridgeClient {
-  private ws: WebSocket | null = null
+  private ws: BridgeSocket | null = null
   private attempt = 0
   private running = false
   /** Per-start generation token: a new start() invalidates any in-flight loop. */
@@ -127,7 +128,9 @@ export class BridgeClient {
         continue
       }
 
-      const socket = new WebSocket(this.url)
+      const socket: BridgeSocket = reachable === 'signed-in-tab'
+        ? new NextSocket(this.url)
+        : new WebSocket(this.url)
       this.ws = socket
       // A replacement is an ownership handoff, not a transient transport
       // failure. Yield permanently so two open profiles cannot reconnect in a
@@ -216,7 +219,7 @@ export class BridgeClient {
     }
   }
 
-  private async fail(socket: WebSocket): Promise<void> {
+  private async fail(socket: BridgeSocket): Promise<void> {
     if (this.ws === socket) this.ws = null
     if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
       socket.close()

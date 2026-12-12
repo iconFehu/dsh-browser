@@ -326,12 +326,16 @@ export interface BridgeConfigPayload {
   pid?: number
   /** Host start time as an ISO 8601 string. */
   startedAt?: string
+  /** Desktop NEXT requires a signed-in same-origin tab for the socket. */
+  signedInTab?: true
 }
 
 /** Instance metadata the discovery endpoints advertise. */
 export interface BridgeInstanceInfo {
   pid?: number
   startedAt?: string
+  /** Desktop NEXT requires a signed-in same-origin tab for the socket. */
+  signedInTab?: true
 }
 
 /**
@@ -349,6 +353,7 @@ export function bridgeConfigPayload(
   return {
     wsUrl: `ws://127.0.0.1:${String(hostPort)}${BRIDGE_PATH}`,
     ...(beacon ? { beacon: true as const } : {}),
+    ...(info.signedInTab === true ? { signedInTab: true as const } : {}),
     ...(info.pid === undefined ? {} : { pid: info.pid }),
     ...(info.startedAt === undefined ? {} : { startedAt: info.startedAt }),
   }
@@ -389,6 +394,7 @@ export function parseBridgeConfigPayload(value: unknown): BridgeConfigPayload | 
   return {
     wsUrl: body.wsUrl,
     ...(body.beacon === true ? { beacon: true as const } : {}),
+    ...(body.signedInTab === true ? { signedInTab: true as const } : {}),
     ...(typeof body.pid === 'number' && Number.isInteger(body.pid) && body.pid > 0 ? { pid: body.pid } : {}),
     ...(typeof body.startedAt === 'string' && body.startedAt !== '' ? { startedAt: body.startedAt } : {}),
   }

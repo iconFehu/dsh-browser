@@ -51,7 +51,7 @@ import type { ServerFrame } from '@yuxianglin/dsh-bridge-browser/src/protocol.ts
 import { BRIDGE_CONFIG_PATH, BRIDGE_PATH, DEVTOOLS_CAPS_VERSION, parseBridgeConfigPayload } from '@yuxianglin/dsh-bridge-browser/src/protocol.ts'
 import { BridgeClient, type BridgeState } from './bridge.ts'
 import { createRpc } from './rpc.ts'
-import { discoverInstances, planDiscovery, readBridgeConfig } from './discovery.ts'
+import { advertisedByBeacon, discoverInstances, planDiscovery, readBridgeConfig } from './discovery.ts'
 import { frameDocumentKey, listTabFrames } from './frames.ts'
 import {
   dispatchOpenTab,
@@ -274,7 +274,7 @@ async function discoverBridgeUrl(
 }
 
 /** Avoid opening a noisy loopback WebSocket until the local bridge responds. */
-async function probeBridge(url: string): Promise<boolean> {
+async function probeBridge(url: string): Promise<boolean | 'signed-in-tab'> {
   try {
     if (!isLocalBridgeAddress(url)) return true
     const target = new URL(url)
@@ -283,8 +283,13 @@ async function probeBridge(url: string): Promise<boolean> {
     target.search = ''
     target.hash = ''
     const response = await fetch(target, { signal: AbortSignal.timeout(1_500) })
+    if (response.status === 401 && await advertisedByBeacon(url)) return 'signed-in-tab'
     if (!response.ok) return false
-    return parseBridgeConfigPayload(await response.json() as unknown) !== undefined
+    const config = parseBridgeConfigPayload(await response.json() as unknown)
+    if (!config?.signedInTab) return config !== undefined
+    const requested = new URL(url)
+    if (requested.pathname === '/') requested.pathname = BRIDGE_PATH
+    return config.wsUrl === requested.href ? 'signed-in-tab' : false
   } catch {
     return false
   }

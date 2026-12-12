@@ -85,7 +85,11 @@ const DEFAULT_DEFER_SESSION_CREATE = true
 const DEFAULT_BEACON = true
 
 /** Instance metadata the discovery endpoints advertise for the extension's picker. */
-const INSTANCE_INFO = { pid: process.pid, startedAt: new Date().toISOString() }
+const INSTANCE_INFO = {
+  pid: process.pid,
+  startedAt: new Date().toISOString(),
+  ...(process.versions.electron && /[\\/]DSH NEXT\.exe$/i.test(process.execPath) ? { signedInTab: true as const } : {}),
+}
 
 /** Plugin config: deployment-varying tunables only; the wire contract stays fixed. */
 export interface Config {

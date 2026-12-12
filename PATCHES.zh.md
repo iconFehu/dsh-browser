@@ -19,6 +19,16 @@ pnpm start
 
 **必须配套使用本分支的 Bridge 和扩展才能获得全部能力。** Windows 离线安装器只部署 Chrome 扩展。使用已有 Desktop 宿主时，可用工具取决于其桥接插件。旧 Fork 的 `capability.call` 与当前的 `tool.call` 不兼容。远程安装和更新跟踪 `iconFehu/main`，本分支合入前请从本地源码构建。
 
+## Windows 上试用 DSH NEXT
+
+已验证的组合为 DSH NEXT 2.0.26-next、Bridge 0.0.7 和 Chrome 扩展 0.1.9。将 web 配置中的插件指向本分支构建的 Bridge，退出并重新启动 NEXT，然后在 Chrome 扩展程序页重新加载同版本扩展。
+
+1. 在 NEXT 开启本机浏览器访问，选择「在浏览器中打开」。请在装有扩展的同一 Chrome 配置中保留这个已登录的本机网页标签页。
+2. 在另一个普通网页打开扩展侧栏。设置中选择对应的 NEXT 实例，并在 Token 中填入本机 `~/.dsh/ext-bridge-token` 的内容。如果配置了独立的 Bridge 令牌，使用该令牌。不要将令牌或浏览器登录链接发到聊天里。
+3. 保存后试着让助手列出标签页、读取当前网页标题并截图。关闭 NEXT 网页会断开连接，重新打开登录页并保持侧栏开启可恢复连接。重启 NEXT 后若端口变化，可重新检测实例。
+
+构建后可运行 `pnpm run test:next`。默认读取 Windows 当前用户安装的 DSH NEXT，也可以用 `DSH_NEXT_DIR` 指定包含 `DSH NEXT.exe` 的目录。测试使用临时配置和单独的 Chromium，检查网页登录、令牌校验、重连、会话列表、侧栏和浏览器工具，不请求在线模型。
+
 ## 工具和权限
 
 默认注册以下 8 个工具。需要原生工具时，在启动宿主前设置 `$env:DSH_BROWSER_TOOLS = 'native'`，或将插件配置 `capabilityTools` 设为 `false`。清除该环境变量并重启可恢复默认值，插件显式配置优先。

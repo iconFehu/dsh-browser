@@ -16,6 +16,7 @@
     "typecheck": "pnpm --filter @yuxianglin/dsh-bridge-browser run typecheck && pnpm --filter dsh-browser-extension run typecheck",
     "check:runtime": "node scripts/check-runtime.mjs",
     "test:smoke": "node scripts/smoke-runtime.mjs",
+    "test:next": "node scripts/smoke-browser.mjs --next --capabilities",
     "test:capabilities": "node scripts/smoke-browser.mjs --capabilities",
     "test:browser": "node scripts/smoke-browser.mjs",
     "test:uninstall": "node --test scripts/tests/uninstall*.test.mjs",

@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+const next = process.argv.includes('--next')
 const capabilities = process.argv.includes('--capabilities')
 const root = fileURLToPath(new URL('../', import.meta.url))
 const bridge = join(root, 'packages/browser/bridge-browser')
@@ -30,6 +31,7 @@ delete env.DSH_EXT_TOKEN
 delete env.DSH_BROWSER_SESSION_WORKSPACE
 let host
 let browser
+let nextEntry
 let hostLog = ''
 const results = []
 let bridgeProxy
@@ -38,15 +40,19 @@ const bridgeSockets = new Set()
 const pendingSockets = new Set()
 let pendingRequests = 0
 
+function safeLog() {
+  return hostLog.replaceAll(token, '[redacted]').replace(/(token=)[^&\s"']+/gi, '$1[redacted]')
+}
+
 async function waitFor(check, label, timeout = 60_000) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
-    if (host && (host.exitCode !== null || host.signalCode !== null)) throw new Error(`Host exited while waiting for ${label}: ${hostLog}`)
+    if (host && (host.exitCode !== null || host.signalCode !== null)) throw new Error(`Host exited while waiting for ${label}: ${safeLog()}`)
     const result = await check()
     if (result) return result
     await delay(100)
   }
-  throw new Error(`Timed out waiting for ${label}: ${hostLog}`)
+  throw new Error(`Timed out waiting for ${label}: ${safeLog()}`)
 }
 
 async function command(args) {
@@ -119,13 +125,13 @@ await once(pendingServer, 'listening')
 const pendingPort = pendingServer.address().port
 
 try {
-  await command(['plugin', '--profile', 'web', 'add', '-w', `@yuxianglin/dsh-bridge-browser@link:${bridge}`])
+  if (!next) await command(['plugin', '--profile', 'web', 'add', '-w', `@yuxianglin/dsh-bridge-browser@link:${bridge}`])
   const patch = join(directory, 'host.patch.yml')
   await writeFile(patch, [
-    '- id: bridge-browser', '  config:', ...(capabilities ? [] : ['    capabilityTools: false']), `    token: ${JSON.stringify(token)}`,
+    '- id: bridge-browser', '  config:', ...(capabilities ? [] : ['    capabilityTools: false']),
+    ...(next ? [] : [`    token: ${JSON.stringify(token)}`]),
     '    sessionWorkspacePath: ""',
-    '- id: tool-executor-native', '  disabled: false',
-    '- id: tool-executor-ptc', '  disabled: true',
+    ...(next ? [] : ['- id: tool-executor-native', '  disabled: false', '- id: tool-executor-ptc', '  disabled: true']),
     '- id: agent-default-model', '  config:',
     '    provider: connection-check', '    model: connection-check',
     '- id: llm-pi-ai', '  config:', '    providers:', '      connection-check:',
@@ -144,15 +150,30 @@ try {
     `      name: ${JSON.stringify(pathToFileURL(join(root, 'scripts/fixtures/browser-probe.mjs')).href)}`,
     '      config:', `        token: ${JSON.stringify(token)}`, '',
   ].join('\n'))
-  host = spawn(process.execPath, [cli, 'web', '--patch', patch, '--no-open', '--port', '0'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  if (next) {
+    const { startNext } = await import('./fixtures/next-host.mjs')
+    host = await startNext({ bridge, patch, env, token, onReady: url => { nextEntry = url }, log: line => { hostLog += line + '\n' } })
+  } else {
+    host = spawn(process.execPath, [cli, 'web', '--patch', patch, '--no-open', '--port', '0'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] })
+  }
   host.stdout.on('data', data => { hostLog += data })
   host.stderr.on('data', data => { hostLog += data })
-  const base = await waitFor(() => hostLog.match(/dsh web: (http:\/\/127\.0\.0\.1:\d+)/)?.[1], 'DSH startup')
+  const base = next ? new URL(await waitFor(() => nextEntry, 'NEXT startup')).origin
+    : await waitFor(() => hostLog.match(/dsh web: (http:\/\/127\.0\.0\.1:\d+)/)?.[1], 'DSH startup')
   const probe = await waitFor(() => hostLog.match(/Browser smoke probe: (http:\/\/127\.0\.0\.1:\d+)/)?.[1], 'tool probe startup')
-  const configResponse = await fetch(`${base}/ext/bridge-config`)
+  const discoveryUrl = next
+    ? await waitFor(() => hostLog.match(/discovery beacon on (http:\/\/127\.0\.0\.1:\d+\/ext\/bridge-config)/)?.[1], 'NEXT discovery beacon')
+    : `${base}/ext/bridge-config`
+  const configResponse = await fetch(discoveryUrl)
   assert.equal(configResponse.status, 200)
   const config = await configResponse.json()
   const hostPort = Number(new URL(config.wsUrl).port)
+  assert.equal(hostPort, Number(new URL(base).port))
+  if (next) {
+    assert.equal(config.pid, host.pid)
+    assert.equal(config.signedInTab, true)
+    assert.equal((await fetch(base + '/ext/bridge-config')).status, 401)
+  } else assert.equal(config.signedInTab, undefined)
   bridgeProxy = createTcpServer(client => {
     if (!bridgeOnline) { client.destroy(); return }
     const upstream = createConnection({ host: '127.0.0.1', port: hostPort })
@@ -164,7 +185,7 @@ try {
   })
   bridgeProxy.listen(0, '127.0.0.1')
   await once(bridgeProxy, 'listening')
-  config.wsUrl = `ws://127.0.0.1:${bridgeProxy.address().port}/ext/bridge`
+  if (!next || !capabilities) config.wsUrl = `ws://127.0.0.1:${bridgeProxy.address().port}/ext/bridge`
   const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
   const hostRpc = async (namespace, method, request) => {
     const response = await fetch(probe, {
@@ -191,6 +212,22 @@ try {
   })
   const worker = browser.serviceWorkers()[0] ?? await browser.waitForEvent('serviceworker')
   const extensionId = new URL(worker.url()).host
+  // Open the test profile's own Web Client just as Desktop opens its startup URL.
+  const nextPage = next ? await browser.newPage() : undefined
+  if (nextPage) {
+    await nextPage.goto(nextEntry)
+    assert.equal(await nextPage.evaluate(async () => (await fetch('/ext/bridge-config')).status), 200)
+    // Web sign-in alone must not grant access to the extension bridge.
+    const denied = await nextPage.evaluate(() => new Promise(resolve => {
+      const socket = new WebSocket('ws://' + location.host + '/ext/bridge')
+      const timeout = setTimeout(() => socket.close(), 5_000)
+      socket.onopen = () => socket.send(JSON.stringify({
+        t: 'hello', token: '', caps: { textOnly: true, snapshotMaxChars: 32000, maxInteractiveItems: 60 },
+      }))
+      socket.onclose = event => { clearTimeout(timeout); resolve(event.code) }
+    }))
+    assert.equal(denied, 4002)
+  }
   const page = await browser.newPage()
   await page.goto(`${origin}/`)
   const panel = await browser.newPage()
@@ -218,7 +255,36 @@ try {
   }
   const settings = async value => settingsDone(await panel.evaluate(value => sendSettings(value), value))
   await settingsDone(await openPanel())
-  await waitFor(() => panel.evaluate(() => messages.some(message => message.type === 'status' && message.state === 'connected')), 'extension connection')
+  await waitFor(() => panel.evaluate(() => messages.some(message => message.type === 'status' && message.state === 'connected')), 'extension connection', next ? 14000 : 60000).catch(async error => {
+    console.error('Bridge states', await panel.evaluate(() => messages.filter(m => m.type === 'status').map(m => m.state)))
+    throw error
+  })
+  const bridgeRpc = async (method, payload) => {
+    const id = await panel.evaluate(({ method, payload }) => {
+      const id = crypto.randomUUID()
+      panelPort.postMessage({ type: 'rpc', id, method, payload })
+      return id
+    }, { method, payload })
+    const response = await waitFor(() => panel.evaluate(id => messages.find(message => (
+      message.type === 'rpc.result' && message.id === id
+    )), id), `panel ${method}`)
+    assert.equal(response.ok, true, JSON.stringify(response))
+    assert.equal(response.result.result.ok, true, JSON.stringify(response.result))
+    return response.result.result.value
+  }
+  if (nextPage) {
+    assert.ok(Array.isArray((await bridgeRpc('session.list', {})).items))
+    await panel.evaluate(() => { messages.length = 0 })
+    await nextPage.reload()
+    await waitFor(() => panel.evaluate(() => messages.some(m => m.type === 'status' && m.state === 'connected')), 'NEXT tab reconnect', 20_000)
+    assert.ok(Array.isArray((await bridgeRpc('session.list', {})).items))
+    const chat = await browser.newPage()
+    await chat.goto(`chrome-extension://${extensionId}/panel/index.html`)
+    await page.bringToFront()
+    await chat.locator('textarea:enabled').waitFor({ timeout: 15_000 })
+    await chat.close()
+    results.push('NEXT Web Client sign-in, session RPC, reconnect and side panel readiness')
+  }
   if (!capabilities) await waitFor(async () => (await (await fetch(probe, { headers })).json()).includes('browser_console_eval'), 'developer tools registration')
   await page.bringToFront()
   const tabId = await panel.evaluate(async origin => (await chrome.tabs.query({ url: `${origin}/*` }))[0].id, origin)
@@ -230,11 +296,11 @@ try {
       assert.ok(names.includes(name), `Missing capability ${name}`)
     }
     assert.ok(!names.some(name => name.startsWith('browser_')))
-    const picker = await browser.newPage()
-    await picker.goto(`${base}/ext/bridge-config`)
+    const picker = nextPage ?? await browser.newPage()
+    if (!nextPage) await picker.goto(`${base}/ext/bridge-config`)
     const refs = await picker.evaluate(async () => (await fetch('/ext/browser-tabs')).json())
     assert.ok(refs.some(tab => tab.url === `${origin}/` && tab.ref))
-    await picker.close()
+    if (!next) await picker.close()
     await page.bringToFront()
     const tabs = (method, args = {}) => tool('management', { namespace: 'tabs', method, args })
     const assets = (method, args = {}) => tool('pageAssets', { method, args })
@@ -453,19 +519,6 @@ try {
   assert.equal(await chat.locator('.row.user').count(), 1)
   await composer.fill('Keep this draft.')
 
-  const bridgeRpc = async (method, payload) => {
-    const id = await panel.evaluate(({ method, payload }) => {
-      const id = crypto.randomUUID()
-      panelPort.postMessage({ type: 'rpc', id, method, payload })
-      return id
-    }, { method, payload })
-    const response = await waitFor(() => panel.evaluate(id => messages.find(message => (
-      message.type === 'rpc.result' && message.id === id
-    )), id), `panel ${method}`)
-    assert.equal(response.ok, true, JSON.stringify(response))
-    assert.equal(response.result.result.ok, true, JSON.stringify(response.result))
-    return response.result.result.value
-  }
   const listed = await bridgeRpc('session.list', {})
   const conversation = listed.items.find(item => !item.blank)
   assert.ok(conversation, JSON.stringify(listed))
@@ -562,10 +615,13 @@ try {
   for (const socket of pendingSockets) socket.destroy()
   await new Promise(resolve => pendingServer.close(resolve))
   if (host && host.exitCode === null && host.signalCode === null) {
-    host.kill('SIGTERM')
-    await once(host, 'exit')
+    const exited = once(host, 'exit')
+    if (next && host.connected) host.send({ type: 'shutdown' })
+    else host.kill('SIGTERM')
+    const timeout = setTimeout(() => host.kill('SIGKILL'), 15_000)
+    try { await exited } finally { clearTimeout(timeout) }
   }
   await new Promise(resolve => server.close(resolve))
   await new Promise(resolve => childServer.close(resolve))
-  await writeFile(join(directory, 'host.log'), hostLog)
+  await writeFile(join(directory, 'host.log'), safeLog())
 }

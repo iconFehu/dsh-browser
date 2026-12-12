@@ -17,6 +17,7 @@
 import {
   BEACON_PORTS,
   LEGACY_BRIDGE_PORTS,
+  BRIDGE_PATH,
   BRIDGE_CONFIG_PATH,
   parseBridgeConfigPayload,
   type BridgeConfigPayload,
@@ -193,4 +194,14 @@ export async function discoverInstances(
   }
 
   return snapshot()
+}
+
+/** Desktop NEXT can protect its HTTP config with web sign-in while advertising a
+ * loopback bridge independently. Match the exact endpoint, never a different host. */
+export async function advertisedByBeacon(url: string, fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  const target = new URL(url)
+  if (target.protocol !== 'ws:' || target.hostname !== '127.0.0.1' || target.username || target.password) return false
+  if (target.pathname === '/') target.pathname = BRIDGE_PATH
+  const answers = await Promise.all(BEACON_PORTS.map(port => readBridgeConfig(port, GROUP_PROBE_TIMEOUT_MS, fetchImpl)))
+  return answers.some(answer => answer?.beacon === true && answer.signedInTab === true && answer.wsUrl === target.href)
 }

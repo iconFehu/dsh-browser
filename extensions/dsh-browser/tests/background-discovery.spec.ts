@@ -3,6 +3,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { BridgeConfigPayload } from '@yuxianglin/dsh-bridge-browser/src/protocol.ts'
 import {
+  advertisedByBeacon,
   discoverInstances,
   discoveryUrl,
   planDiscovery,
@@ -160,5 +161,19 @@ describe('readBridgeConfig', () => {
 
     const broken = vi.fn(async () => { throw new Error('refused') })
     await expect(readBridgeConfig(3080, 50, broken as unknown as typeof fetch)).resolves.toBeUndefined()
+  })
+})
+
+describe('Desktop NEXT discovery', () => {
+  it('accepts only a beacon advertising the requested local WebSocket', async () => {
+    const probe = async () => new Response(JSON.stringify(payload(50501, { beacon: true, signedInTab: true })))
+    const direct = async () => new Response(JSON.stringify(payload(50501, { beacon: true })))
+    expect(await advertisedByBeacon('ws://127.0.0.1:50501', direct)).toBe(false)
+    expect(await advertisedByBeacon('ws://127.0.0.1:50501', probe)).toBe(true)
+    expect(await advertisedByBeacon('ws://127.0.0.1:50502/ext/bridge', probe)).toBe(false)
+    expect(await advertisedByBeacon('ws://example.com:50501/ext/bridge', probe)).toBe(false)
+    expect(await advertisedByBeacon('ws://127.0.0.1:50501/other', probe)).toBe(false)
+    expect(await advertisedByBeacon('ws://127.0.0.1:50501/ext/bridge',
+      async () => new Response(JSON.stringify(payload(50501))))).toBe(false)
   })
 })
