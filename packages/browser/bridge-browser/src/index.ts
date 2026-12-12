@@ -30,6 +30,7 @@ import type { WebRoute, WebUpgradeRoute } from '@deepseek-ai/dsh-host-webserver'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { bindBrowserTabMentions } from './browser-tab-mentions.ts'
 import { createBrowserTabsRoute } from './browser-tabs-route.ts'
+import { CAPABILITY_HINT, registerCapabilities } from './capabilities.ts'
 import { BridgeServer } from './server.ts'
 import { BrowserContextInjector } from './browser-context.ts'
 import { createBrowserToolCall, registerBrowserTools } from './tools.ts'
@@ -318,16 +319,17 @@ function mountBridge(
   mountDiscoveryBeacon(ctx, resolved, hostPort)
 
   ctx.effect(() => {
-    const disposers = registerBrowserTools(ctx, server, {
+    const register = resolved.capabilityTools ? registerCapabilities : registerBrowserTools
+    const disposers = register(ctx, server, {
       toolTimeoutMs: resolved.toolTimeoutMs,
       snapshotMaxChars: resolved.snapshotMaxChars,
       maxInteractiveItems: resolved.maxInteractiveItems,
     })
-    const disposeScreenshot = registerScreenshotTool(ctx, server, {
+    const disposeScreenshot = resolved.capabilityTools ? undefined : registerScreenshotTool(ctx, server, {
       toolTimeoutMs: resolved.toolTimeoutMs,
     })
     return () => {
-      disposeScreenshot()
+      disposeScreenshot?.()
       for (const dispose of disposers.values()) dispose()
     }
   }, 'bridge-browser: browser tools')
@@ -339,7 +341,7 @@ function mountBridge(
   const devToolsCall = createBrowserToolCall(server, resolved.toolTimeoutMs)
   let devToolsDisposers: Map<string, () => void> | undefined
   const syncDevToolsTools = (): void => {
-    const supported = server.devToolsSupported()
+    const supported = !resolved.capabilityTools && server.devToolsSupported()
     if (supported === (devToolsDisposers !== undefined)) return
     if (!supported) {
       for (const dispose of devToolsDisposers?.values() ?? []) dispose()
@@ -369,7 +371,7 @@ function mountBridge(
     ctx.effect(() => systemPrompt.section({
       name: 'tool:bridge-browser',
       order: 107,
-      text: () => 'A browser bridge may be connected. To read or operate the user\'s active browser page, call browser_snapshot '
+      text: () => resolved.capabilityTools ? CAPABILITY_HINT : 'A browser bridge may be connected. To read or operate the user\'s active browser page, call browser_snapshot '
         + '(text-only; numbered items are the click/type targets), unless the current turn already includes a plugin-provided '
         + 'followed-page browser_snapshot. Reuse that injected snapshot and its indices directly. Never assume page content you have not snapshotted. '
         + 'When visual appearance matters, call browser_screenshot to capture the controlled tab viewport as an image. '

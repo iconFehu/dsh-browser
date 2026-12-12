@@ -50,6 +50,11 @@ export function registerScreenshotTool(
   bridge: BridgeServer,
   options: ScreenshotToolOptions,
 ): () => void {
+  return ctx.tools.register(createScreenshotTool(ctx, bridge, options))
+}
+
+/** Reuse image admission and projection in the pageAssets adapter. */
+export function createScreenshotTool(ctx: Context, bridge: BridgeServer, options: ScreenshotToolOptions) {
   // exec → projected content for this execution, mirroring the MCP adapter's
   // projection handoff: execute() does the async storage, projectContent()
   // stays synchronous.
@@ -160,8 +165,7 @@ export function registerScreenshotTool(
     projectContent: (exec) => projections.get(exec as object),
   })
 
-  const dispose = ctx.tools.register(tool)
-  return () => dispose()
+  return tool
 }
 
 /** Whether an image-admission refusal was a size limit the retry can address. */

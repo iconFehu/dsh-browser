@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+const capabilities = process.argv.includes('--capabilities')
 const root = fileURLToPath(new URL('../', import.meta.url))
 const bridge = join(root, 'packages/browser/bridge-browser')
 const extension = join(root, 'extensions/dsh-browser/dist')
@@ -120,7 +121,7 @@ try {
   await command(['plugin', '--profile', 'web', 'add', '-w', `@yuxianglin/dsh-bridge-browser@link:${bridge}`])
   const patch = join(directory, 'host.patch.yml')
   await writeFile(patch, [
-    '- id: bridge-browser', '  config:', `    token: ${JSON.stringify(token)}`,
+    '- id: bridge-browser', '  config:', `    capabilityTools: ${capabilities}`, `    token: ${JSON.stringify(token)}`,
     '    sessionWorkspacePath: ""',
     '- id: tool-executor-native', '  disabled: false',
     '- id: tool-executor-ptc', '  disabled: true',
@@ -217,10 +218,49 @@ try {
   const settings = async value => settingsDone(await panel.evaluate(value => sendSettings(value), value))
   await settingsDone(await openPanel())
   await waitFor(() => panel.evaluate(() => messages.some(message => message.type === 'status' && message.state === 'connected')), 'extension connection')
-  await waitFor(async () => (await (await fetch(probe, { headers })).json()).includes('browser_console_eval'), 'developer tools registration')
+  if (!capabilities) await waitFor(async () => (await (await fetch(probe, { headers })).json()).includes('browser_console_eval'), 'developer tools registration')
   await page.bringToFront()
   const tabId = await panel.evaluate(async origin => (await chrome.tabs.query({ url: `${origin}/*` }))[0].id, origin)
   await settings({ unrestrictedBrowserAccess: true })
+  if (capabilities) {
+    const names = await (await fetch(probe, { headers })).json()
+    for (const name of ['management', 'pageAssets', 'botDetection', 'browserAuth', 'cdp', 'etherscan', 'viewport', 'visibility']) {
+      assert.ok(names.includes(name), `Missing capability ${name}`)
+    }
+    assert.ok(!names.some(name => name.startsWith('browser_')))
+    const tabs = (method, args = {}) => tool('management', { namespace: 'tabs', method, args })
+    const assets = (method, args = {}) => tool('pageAssets', { method, args })
+    succeed(await tabs('activate', { tabId }))
+    assert.match(succeed(await tabs('list')), new RegExp(String(tabId)))
+    succeed(await assets('snapshot'))
+    succeed(await tabs('type', { selector: '#text', text: 'adapter', trusted: true }))
+    assert.match(await page.locator('#text').inputValue(), /adapter/)
+    const screenshot = await assets('screenshot', { format: 'jpeg' })
+    succeed(screenshot)
+    assert.ok(screenshot.content.some(block => block.type === 'image'), 'image projection missing')
+    const frameUrl = `${crossSiteOrigin}/inner`
+    const frame = await panel.evaluate(async ({ tabId, frameUrl }) =>
+      (await chrome.webNavigation.getAllFrames({ tabId })).find(item => item.url === frameUrl)?.frameId,
+    { tabId, frameUrl })
+    assert.ok(frame > 0)
+    const fixture = join(directory, 'capability-upload.txt')
+    await writeFile(fixture, 'adapter smoke')
+    succeed(await tabs('upload', { frame, selector: '#upload', paths: [fixture] }))
+    assert.equal(await page.frame({ url: frameUrl }).locator('#upload').evaluate(input => input.files[0].name), 'capability-upload.txt')
+    succeed(await tabs('update', { tabId, muted: true }))
+    assert.equal(await panel.evaluate(async id => (await chrome.tabs.get(id)).mutedInfo.muted, tabId), true)
+    const metrics = () => tool('cdp', { method: 'call', args: { method: 'Performance.getMetrics' } })
+    assert.equal((await metrics()).isError, true)
+    await settings({ cdpEnabled: true })
+    succeed(await metrics())
+    succeed(await tabs('type', { selector: '#text', text: 'shared', trusted: true }))
+    succeed(await tool('viewport', { method: 'set', args: { width: 700, height: 500 } }))
+    assert.equal(await page.evaluate(() => innerWidth), 700)
+    succeed(await tool('viewport', { method: 'reset' }))
+    await settings({ cdpEnabled: false })
+    assert.equal((await metrics()).isError, true)
+    results.push('eight capabilities, image projection, cross-site upload, native input, tab control, shared debugger, viewport and revocation')
+  } else {
   succeed(await tool('browser_follow_tab', { tabId }))
   await settings({ unrestrictedBrowserAccess: false })
 
@@ -499,6 +539,7 @@ try {
     'live projection after reconnect')
   await secondChat.getByRole('button', { name: 'Continue generating', exact: true }).waitFor()
   results.push('reconnection restores both panels, completed turn state, history and live projections without losing drafts')
+  }
   await writeFile(join(directory, 'results.json'), JSON.stringify(results, null, 2))
   console.log(`Browser smoke passed: ${results.join('; ')}`)
   console.log(`Evidence: ${directory}`)
